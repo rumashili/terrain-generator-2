@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>High-Speed Voxel Renderer - Massive Scale 256x64x256</title>
+    <title>High-Speed Voxel Renderer - Customizable Scale</title>
     <style>
         body { margin: 0; overflow: hidden; background: #1a1a20; font-family: sans-serif; }
         #ui { 
@@ -11,10 +11,13 @@
             background: rgba(0,0,0,0.85); padding: 15px; border-radius: 8px; 
             border: 1px solid rgba(255,255,255,0.1); line-height: 1.4;
             max-width: 280px; pointer-events: auto;
+            max-height: 90vh; overflow-y: auto;
         }
         .control-group { margin-bottom: 10px; }
+        .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
         label { font-size: 0.8em; display: block; margin-bottom: 3px; color: #ccc; }
-        input[type="range"] { width: 100%; cursor: pointer; }
+        input[type="range"], input[type="number"] { width: 100%; cursor: pointer; background: #333; color: white; border: 1px solid #555; border-radius: 4px; box-sizing: border-box; }
+        input[type="number"] { padding: 5px; font-size: 0.9em; }
         button { 
             width: 100%; padding: 8px; background: #4caf50; color: white; 
             border: none; border-radius: 4px; cursor: pointer; font-weight: bold; margin-top: 10px;
@@ -24,6 +27,7 @@
         #progress-container { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); width: 300px; background: rgba(0,0,0,0.5); border-radius: 10px; overflow: hidden; display: none; }
         #progress-bar { width: 0%; height: 10px; background: #4caf50; transition: width 0.1s; }
         canvas { display: block; }
+        #fps-counter { color: #00ff00; font-weight: bold; }
     </style>
 </head>
 <body>
@@ -31,25 +35,44 @@
         <div style="font-weight: bold; margin-bottom: 10px; color: #4caf50;">Massive Voxel Editor</div>
         
         <div class="control-group">
+            <label>Seed: </label>
+            <input type="number" id="input-seed" value="12345">
+        </div>
+
+        <div class="control-group">
+            <label>Chunk Count (X, Y, Z):</label>
+            <div class="grid-3">
+                <input type="number" id="chunk-x" value="32" min="1" max="128">
+                <input type="number" id="chunk-y" value="8" min="1" max="64">
+                <input type="number" id="chunk-z" value="32" min="1" max="128">
+            </div>
+        </div>
+
+        <div class="control-group">
             <label>Noise Octaves: <span id="val-oct">3</span></label>
             <input type="range" id="input-oct" min="1" max="8" value="3">
         </div>
         <div class="control-group">
-            <label>Multiply W (X/Z Scale): <span id="val-w">0.02</span></label>
-            <input type="range" id="input-w" min="0.005" max="0.1" step="0.005" value="0.02">
+            <label>Scale Factor K (1/W): <span id="val-w">50</span></label>
+            <input type="range" id="input-w" min="50" max="200" step="1" value="50">
         </div>
         <div class="control-group">
-            <label>Multiply H (Y Scale): <span id="val-h">20</span></label>
-            <input type="range" id="input-h" min="5" max="50" step="1" value="20">
+            <label>Multiply H (Y Scale): <span id="val-h">30</span></label>
+            <input type="range" id="input-h" min="30" max="200" step="1" value="30">
         </div>
         <div class="control-group">
-            <label>Sea Level: <span id="val-sea">8</span></label>
-            <input type="range" id="input-sea" min="0" max="32" step="1" value="8">
+            <label>Height Bias: <span id="val-bias">0</span></label>
+            <input type="range" id="input-bias" min="-50" max="50" step="1" value="0">
+        </div>
+        <div class="control-group">
+            <label>Sea Level: <span id="val-sea">40</span></label>
+            <input type="range" id="input-sea" min="10" max="100" step="1" value="40">
         </div>
 
         <button id="btn-regen">Apply & Regenerate</button>
 
         <div id="stats-panel">
+            <div style="margin-bottom: 5px;">FPS: <span id="fps-counter">0</span></div>
             <div id="stats">Ready</div>
             <div id="timer" style="color: #ffeb3b; margin-top: 5px;"></div>
         </div>
@@ -64,29 +87,68 @@
 
     <script>
         const settings = {
+            seed: 12345,
             octaves: 3,
-            multiplyW: 0.02,
-            multiplyH: 20,
-            seaLevel: 8
+            multiplyW: 1 / 50,
+            multiplyH: 30,
+            heightBias: 0,
+            seaLevel: 40,
+            chunksX: 32,
+            chunksY: 8,
+            chunksZ: 32
         };
 
-        const inputs = ['oct', 'w', 'h', 'sea'];
+        const inputs = ['oct', 'w', 'h', 'bias', 'sea'];
         inputs.forEach(id => {
             const input = document.getElementById('input-' + id);
             const display = document.getElementById('val-' + id);
             input.oninput = () => {
                 display.innerText = input.value;
-                const key = id === 'oct' ? 'octaves' : id === 'w' ? 'multiplyW' : id === 'h' ? 'multiplyH' : 'seaLevel';
-                settings[key] = parseFloat(input.value);
+                if (id === 'oct') settings.octaves = parseFloat(input.value);
+                if (id === 'w') settings.multiplyW = 1 / parseFloat(input.value);
+                if (id === 'h') settings.multiplyH = parseFloat(input.value);
+                if (id === 'bias') settings.heightBias = parseFloat(input.value);
+                if (id === 'sea') settings.seaLevel = parseFloat(input.value);
             };
         });
 
+        const chunkInputs = ['x', 'y', 'z'];
+        chunkInputs.forEach(axis => {
+            document.getElementById(`chunk-${axis}`).onchange = (e) => {
+                settings[`chunks${axis.toUpperCase()}`] = parseInt(e.target.value) || 1;
+            };
+        });
+
+        document.getElementById('input-seed').onchange = (e) => {
+            settings.seed = parseInt(e.target.value) || 0;
+        };
+
         class PerlinNoise3D {
-            constructor() {
+            constructor(seed) {
                 this.p = new Uint8Array(512);
-                const permutation = Array.from({ length: 256 }, (_, i) => i).sort(() => Math.random() - 0.5);
+                const permutation = Array.from({ length: 256 }, (_, i) => i);
+                
+                let m = 256, t, i;
+                const rng = this.mulberry32(seed);
+                while (m) {
+                    i = Math.floor(rng() * m--);
+                    t = permutation[m];
+                    permutation[m] = permutation[i];
+                    permutation[i] = t;
+                }
+
                 for (let i = 0; i < 512; i++) this.p[i] = permutation[i & 255];
             }
+            
+            mulberry32(a) {
+                return function() {
+                  let t = a += 0x6D2B79F5;
+                  t = Math.imul(t ^ t >>> 15, t | 1);
+                  t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+                  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+                }
+            }
+
             fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
             lerp(t, a, b) { return a + t * (b - a); }
             grad(hash, x, y, z) {
@@ -118,10 +180,10 @@
 
         const CHUNK_SIZE = 8;
         const CHUNK_VOL = CHUNK_SIZE ** 3;
-        const noiseGen = new PerlinNoise3D();
+        let noiseGen = new PerlinNoise3D(settings.seed);
 
         class VoxelChunk {
-            constructor(cx, cy, cz) {
+            constructor(cx, cy, cz, chunksY) {
                 this.vox = new Uint8Array(CHUNK_VOL);
                 this.active = new Uint8Array(CHUNK_VOL);
                 this.xScale = new Uint8Array(CHUNK_VOL).fill(1);
@@ -129,7 +191,7 @@
                 this.zScale = new Uint8Array(CHUNK_VOL).fill(1);
                 
                 const t0 = performance.now();
-                this.init(cx, cy, cz);
+                this.init(cx, cy, cz, chunksY);
                 const t1 = performance.now();
                 this.merge();
                 const t2 = performance.now();
@@ -138,14 +200,15 @@
                 this.mergeTime = t2 - t1;
             }
 
-            init(cx, cy, cz) {
-                const seaLvl = settings.seaLevel - 32;
+            init(cx, cy, cz, chunksY) {
+                const worldHeight = chunksY * 8;
+                const seaLvl = settings.seaLevel - (worldHeight / 2);
                 for (let z = 0; z < CHUNK_SIZE; z++) {
                     for (let x = 0; x < CHUNK_SIZE; x++) {
                         const wx = cx * 8 + x;
                         const wz = cz * 8 + z;
                         const hNoise = noiseGen.fbm(wx * settings.multiplyW, 0, wz * settings.multiplyW, settings.octaves);
-                        const surfaceY = Math.floor(hNoise * settings.multiplyH);
+                        const surfaceY = Math.floor(hNoise * settings.multiplyH + settings.heightBias);
                         const dNoise = noiseGen.noise(wx * 0.1, 0, wz * 0.1);
                         const dirtDepth = Math.floor(1 + (dNoise + 1) * 1.5); 
 
@@ -197,8 +260,12 @@
 
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(0x87ceeb);
-        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 1, 3000);
-        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 1, 10000); // 描画距離を延長
+        const renderer = new THREE.WebGLRenderer({ 
+            antialias: false,
+            powerPreference: "high-performance",
+            precision: "lowp"
+        });
         renderer.setSize(window.innerWidth, window.innerHeight);
         renderer.setPixelRatio(1);
         document.body.appendChild(renderer.domElement);
@@ -212,19 +279,23 @@
         scene.add(new THREE.AmbientLight(0xffffff, 0.5));
 
         const materials = {
-            1: new THREE.MeshStandardMaterial({ color: 0x4caf50 }),
-            2: new THREE.MeshStandardMaterial({ color: 0x795548 }),
-            3: new THREE.MeshStandardMaterial({ color: 0x757575 }),
+            1: new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 0.8, metalness: 0.1 }),
+            2: new THREE.MeshStandardMaterial({ color: 0x795548, roughness: 0.9 }),
+            3: new THREE.MeshStandardMaterial({ color: 0x757575, roughness: 0.7 }),
             4: new THREE.MeshStandardMaterial({ color: 0x2196f3, transparent: true, opacity: 0.6, side: THREE.DoubleSide })
         };
         const geometry = new THREE.BoxGeometry(1, 1, 1);
 
-        const WORLD_W = 256, WORLD_H = 64, WORLD_D = 256;
-        const CHUNKS_X = WORLD_W / 8, CHUNKS_Y = WORLD_H / 8, CHUNKS_Z = WORLD_D / 8;
-
         let activeMeshes = [];
 
         async function createWorld() {
+            const { chunksX, chunksY, chunksZ } = settings;
+            const worldW = chunksX * 8;
+            const worldH = chunksY * 8;
+            const worldD = chunksZ * 8;
+
+            noiseGen = new PerlinNoise3D(settings.seed);
+
             activeMeshes.forEach(m => {
                 if (m.geometry) m.geometry.dispose();
                 scene.remove(m);
@@ -243,15 +314,19 @@
             const progressBar = document.getElementById('progress-bar');
             progressContainer.style.display = 'block';
 
-            const totalChunks = CHUNKS_X * CHUNKS_Y * CHUNKS_Z;
+            const totalChunksCount = chunksX * chunksY * chunksZ;
             let processedChunks = 0;
 
-            const seaLvlGlobal = settings.seaLevel - 32;
+            const seaLvlGlobal = settings.seaLevel - (worldH / 2);
 
-            for (let cx = 0; cx < CHUNKS_X; cx++) {
-                for (let cz = 0; cz < CHUNKS_Z; cz++) {
-                    for (let cy = 0; cy < CHUNKS_Y; cy++) {
-                        const chunk = new VoxelChunk(cx - CHUNKS_X/2, cy - CHUNKS_Y/2, cz - CHUNKS_Z/2);
+            // 領域全体の境界を計算するための変数
+            const minBound = new THREE.Vector3(Infinity, Infinity, Infinity);
+            const maxBound = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+
+            for (let cx = 0; cx < chunksX; cx++) {
+                for (let cz = 0; cz < chunksZ; cz++) {
+                    for (let cy = 0; cy < chunksY; cy++) {
+                        const chunk = new VoxelChunk(cx - chunksX/2, cy - chunksY/2, cz - chunksZ/2, chunksY);
                         totalGenTime += chunk.genTime;
                         totalMergeTime += chunk.mergeTime;
 
@@ -259,44 +334,54 @@
                             if (chunk.vox[i] > 0) totalVoxels++;
                             if (chunk.active[i]) {
                                 const type = chunk.vox[i];
-                                
-                                // 水（タイプ4）は横・下方向も含めてインスタンス描画を一切行わない
                                 if (type === 4) continue;
 
                                 if (!instances[type]) instances[type] = [];
                                 
                                 const x = (i % 8), y = Math.floor((i % 64) / 8), z = Math.floor(i / 64);
                                 const sx = chunk.xScale[i], sy = chunk.yScale[i], sz = chunk.zScale[i];
-                                const px = (cx - CHUNKS_X/2) * 8 + x + (sx - 1) * 0.5;
-                                const py = (cy - CHUNKS_Y/2) * 8 + y + (sy - 1) * 0.5;
-                                const pz = (cz - CHUNKS_Z/2) * 8 + z + (sz - 1) * 0.5;
+                                const px = (cx - chunksX/2) * 8 + x + (sx - 1) * 0.5;
+                                const py = (cy - chunksY/2) * 8 + y + (sy - 1) * 0.5;
+                                const pz = (cz - chunksZ/2) * 8 + z + (sz - 1) * 0.5;
 
                                 instances[type].push({ px, py, pz, sx, sy, sz });
                                 totalInstances++;
+
+                                // バウンディングボックスの更新
+                                minBound.x = Math.min(minBound.x, px - sx/2);
+                                minBound.y = Math.min(minBound.y, py - sy/2);
+                                minBound.z = Math.min(minBound.z, pz - sz/2);
+                                maxBound.x = Math.max(maxBound.x, px + sx/2);
+                                maxBound.y = Math.max(maxBound.y, py + sy/2);
+                                maxBound.z = Math.max(maxBound.z, pz + sz/2);
                             }
                         }
                     }
-                    processedChunks += CHUNKS_Y;
-                    progressBar.style.width = `${(processedChunks / totalChunks) * 100}%`;
+                    processedChunks += chunksY;
+                    progressBar.style.width = `${(processedChunks / totalChunksCount) * 100}%`;
                 }
-                await new Promise(resolve => setTimeout(resolve, 0));
+                if (cx % 2 === 0) await new Promise(resolve => setTimeout(resolve, 0));
             }
 
             progressContainer.style.display = 'none';
 
-            // 水面として世界全体を覆う一枚の巨大平面だけを追加
-            const waterPlaneGeo = new THREE.PlaneGeometry(WORLD_W, WORLD_D);
+            const waterPlaneGeo = new THREE.PlaneGeometry(worldW, worldD);
             waterPlaneGeo.rotateX(-Math.PI / 2);
             const waterPlane = new THREE.Mesh(waterPlaneGeo, materials[4]);
-            // 海面の高さに配置
             waterPlane.position.set(0, seaLvlGlobal + 0.5, 0); 
             scene.add(waterPlane);
             activeMeshes.push(waterPlane);
 
-            // 土、草、石などのインスタンスを描画
+            const boundingBox = new THREE.Box3(minBound, maxBound);
+            const boundingSphere = new THREE.Sphere();
+            boundingBox.getBoundingSphere(boundingSphere);
+
             for (const type in instances) {
                 const data = instances[type];
                 const iMesh = new THREE.InstancedMesh(geometry, materials[type], data.length);
+                
+                iMesh.frustumCulled = true;
+                
                 data.forEach((d, idx) => {
                     tempPos.set(d.px, d.py, d.pz);
                     tempScale.set(d.sx, d.sy, d.sz);
@@ -304,6 +389,12 @@
                     iMesh.setMatrixAt(idx, tempMatrix);
                 });
                 iMesh.instanceMatrix.needsUpdate = true;
+                
+                // 【修正】共有ジオメトリではなく、InstancedMeshごとに領域全体のバウンディングをセット
+                // これにより、カメラが領域の一部でも捉えていれば描画が継続される
+                iMesh.geometry.boundingBox = boundingBox.clone();
+                iMesh.geometry.boundingSphere = boundingSphere.clone();
+
                 scene.add(iMesh);
                 activeMeshes.push(iMesh);
             }
@@ -321,14 +412,27 @@
 
         document.getElementById('btn-regen').onclick = createWorld;
 
+        let lastTime = performance.now();
+        let frames = 0;
+        const fpsDisplay = document.getElementById('fps-counter');
+
         window.onload = () => {
             createWorld();
-            camera.position.set(180, 120, 180);
+            camera.position.set(200, 150, 200);
             controls.target.set(0, 0, 0);
             controls.update();
 
             function animate() {
                 requestAnimationFrame(animate);
+                
+                const now = performance.now();
+                frames++;
+                if (now >= lastTime + 1000) {
+                    fpsDisplay.innerText = Math.round((frames * 1000) / (now - lastTime));
+                    frames = 0;
+                    lastTime = now;
+                }
+
                 controls.update();
                 renderer.render(scene, camera);
             }
