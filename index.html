@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>High-Speed Voxel Renderer - Customizable Scale</title>
+    <title>High-Speed Voxel Renderer - Snow & Diverse Trees</title>
     <style>
         body { margin: 0; overflow: hidden; background: #1a1a20; font-family: sans-serif; }
         #ui { 
@@ -66,7 +66,11 @@
         </div>
         <div class="control-group">
             <label>Sea Level: <span id="val-sea">40</span></label>
-            <input type="range" id="input-sea" min="10" max="100" step="1" value="40">
+            <input type="range" id="input-sea" min="0" max="200" step="1" value="40">
+        </div>
+        <div class="control-group">
+            <label>Snow Level: <span id="val-snow">50</span></label>
+            <input type="range" id="input-snow" min="50" max="300" step="1" value="50">
         </div>
 
         <button id="btn-regen">Apply & Regenerate</button>
@@ -95,10 +99,11 @@
             seaLevel: 40,
             chunksX: 32,
             chunksY: 8,
-            chunksZ: 32
+            chunksZ: 32,
+            snowLevel: 50 
         };
 
-        const inputs = ['oct', 'w', 'h', 'bias', 'sea'];
+        const inputs = ['oct', 'w', 'h', 'bias', 'sea', 'snow'];
         inputs.forEach(id => {
             const input = document.getElementById('input-' + id);
             const display = document.getElementById('val-' + id);
@@ -109,6 +114,7 @@
                 if (id === 'h') settings.multiplyH = parseFloat(input.value);
                 if (id === 'bias') settings.heightBias = parseFloat(input.value);
                 if (id === 'sea') settings.seaLevel = parseFloat(input.value);
+                if (id === 'snow') settings.snowLevel = parseFloat(input.value);
             };
         });
 
@@ -181,49 +187,141 @@
         const CHUNK_SIZE = 8;
         const CHUNK_VOL = CHUNK_SIZE ** 3;
         let noiseGen = new PerlinNoise3D(settings.seed);
+        const worldChunks = new Map();
 
         class VoxelChunk {
             constructor(cx, cy, cz, chunksY) {
+                this.cx = cx;
+                this.cy = cy;
+                this.cz = cz;
                 this.vox = new Uint8Array(CHUNK_VOL);
                 this.active = new Uint8Array(CHUNK_VOL);
                 this.xScale = new Uint8Array(CHUNK_VOL).fill(1);
                 this.yScale = new Uint8Array(CHUNK_VOL).fill(1);
                 this.zScale = new Uint8Array(CHUNK_VOL).fill(1);
-                
-                const t0 = performance.now();
-                this.init(cx, cy, cz, chunksY);
-                const t1 = performance.now();
-                this.merge();
-                const t2 = performance.now();
-                
-                this.genTime = t1 - t0;
-                this.mergeTime = t2 - t1;
+                this.genTime = 0;
+                this.mergeTime = 0;
             }
 
-            init(cx, cy, cz, chunksY) {
+            setVoxelGlobal(wx, wy, wz, type) {
+                const targetCX = Math.floor(wx / 8);
+                const targetCY = Math.floor(wy / 8);
+                const targetCZ = Math.floor(wz / 8);
+                
+                const key = `${targetCX},${targetCY},${targetCZ}`;
+                const chunk = worldChunks.get(key);
+                if (!chunk) return;
+
+                const lx = (wx % 8 + 8) % 8;
+                const ly = (wy % 8 + 8) % 8;
+                const lz = (wz % 8 + 8) % 8;
+                const i = lx + ly * 8 + lz * 64;
+
+                if (chunk.active[i]) return;
+
+                chunk.vox[i] = type;
+                chunk.active[i] = 1;
+            }
+
+            initTerrain(chunksY) {
                 const worldHeight = chunksY * 8;
                 const seaLvl = settings.seaLevel - (worldHeight / 2);
+                const snowLvl = settings.snowLevel - (worldHeight / 2);
+                
                 for (let z = 0; z < CHUNK_SIZE; z++) {
                     for (let x = 0; x < CHUNK_SIZE; x++) {
-                        const wx = cx * 8 + x;
-                        const wz = cz * 8 + z;
+                        const wx = this.cx * 8 + x;
+                        const wz = this.cz * 8 + z;
                         const hNoise = noiseGen.fbm(wx * settings.multiplyW, 0, wz * settings.multiplyW, settings.octaves);
                         const surfaceY = Math.floor(hNoise * settings.multiplyH + settings.heightBias);
                         const dNoise = noiseGen.noise(wx * 0.1, 0, wz * 0.1);
                         const dirtDepth = Math.floor(1 + (dNoise + 1) * 1.5); 
 
                         for (let y = 0; y < CHUNK_SIZE; y++) {
-                            const wy = cy * 8 + y;
+                            const wy = this.cy * 8 + y;
                             const i = x + y * 8 + z * 64;
                             if (wy < surfaceY) {
                                 this.vox[i] = (wy >= surfaceY - dirtDepth) ? 2 : 3;
                                 this.active[i] = 1;
                             } else if (wy === surfaceY) {
-                                this.vox[i] = 1;
+                                this.vox[i] = (wy >= snowLvl) ? 9 : 1;
                                 this.active[i] = 1;
                             } else if (wy <= seaLvl) {
-                                this.vox[i] = 4;
-                                this.active[i] = 1;
+                                if (!this.active[i]) {
+                                    this.vox[i] = 4;
+                                    this.active[i] = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            spawnTrees(chunksY) {
+                const worldHeight = chunksY * 8;
+                const seaLvl = settings.seaLevel - (worldHeight / 2);
+                const snowLvl = settings.snowLevel - (worldHeight / 2);
+
+                for (let z = 0; z < CHUNK_SIZE; z++) {
+                    for (let x = 0; x < CHUNK_SIZE; x++) {
+                        const wx = this.cx * 8 + x;
+                        const wz = this.cz * 8 + z;
+                        const hNoise = noiseGen.fbm(wx * settings.multiplyW, 0, wz * settings.multiplyW, settings.octaves);
+                        const surfaceY = Math.floor(hNoise * settings.multiplyH + settings.heightBias);
+                        const wy = this.cy * 8;
+
+                        if (surfaceY >= wy && surfaceY < wy + 8) {
+                            const lx = x;
+                            const ly = surfaceY - wy;
+                            const lz = z;
+                            const i = lx + ly * 8 + lz * 64;
+
+                            const groundType = this.vox[i];
+                            
+                            if (surfaceY > seaLvl && (groundType === 1 || groundType === 9)) {
+                                const treeNoise = noiseGen.noise(wx * 0.4, wz * 0.4, 0);
+                                
+                                // Tree probability reduced to approx 1/2 of original (0.3 -> 0.5 threshold)
+                                if (treeNoise > 0.4) { 
+                                    if (surfaceY < snowLvl) {
+                                        // --- Maple Tree ---
+                                        for (let ty = 1; ty <= 4; ty++) {
+                                            this.setVoxelGlobal(wx, surfaceY + ty, wz, 5);
+                                        }
+                                        for (let dx = -2; dx <= 2; dx++) {
+                                            for (let dz = -2; dz <= 2; dz++) {
+                                                for (let dy = 3; dy <= 6; dy++) {
+                                                    const dist = Math.sqrt(dx*dx + (dy-4.5)*(dy-4.5) + dz*dz);
+                                                    if (dist < 2.2) {
+                                                        this.setVoxelGlobal(wx + dx, surfaceY + dy, wz + dz, 6);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        // --- Sharp Pine Tree (Type 7: Log, 8: Leaves) ---
+                                        const trunkHeight = 7;
+                                        for (let ty = 1; ty <= trunkHeight; ty++) {
+                                            this.setVoxelGlobal(wx, surfaceY + ty, wz, 7);
+                                        }
+                                        // Creating a sharper conical shape for pine leaves
+                                        for (let dy = 2; dy <= 9; dy++) {
+                                            // Linear reduction of radius based on height for a sharper "point"
+                                            const progress = (dy - 2) / 7; // 0 to 1
+                                            const radius = Math.max(0, Math.floor(2.5 * (1 - progress)));
+                                            
+                                            for (let dx = -radius; dx <= radius; dx++) {
+                                                for (let dz = -radius; dz <= radius; dz++) {
+                                                    if (dx === 0 && dz === 0 && dy < trunkHeight) continue;
+                                                    // Diamond shape clipping for extra sharpness
+                                                    if (Math.abs(dx) + Math.abs(dz) <= radius + 0.5) {
+                                                        this.setVoxelGlobal(wx + dx, surfaceY + dy, wz + dz, 8);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -259,8 +357,8 @@
         }
 
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x87ceeb);
-        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 1, 10000); // 描画距離を延長
+        scene.background = new THREE.Color(0xb0e0e6);
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 1, 10000); 
         const renderer = new THREE.WebGLRenderer({ 
             antialias: false,
             powerPreference: "high-performance",
@@ -273,16 +371,21 @@
         const controls = new THREE.OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
 
-        const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.8);
         sun.position.set(100, 200, 100);
         scene.add(sun);
-        scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+        scene.add(new THREE.AmbientLight(0xffffff, 0.6));
 
         const materials = {
-            1: new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 0.8, metalness: 0.1 }),
-            2: new THREE.MeshStandardMaterial({ color: 0x795548, roughness: 0.9 }),
-            3: new THREE.MeshStandardMaterial({ color: 0x757575, roughness: 0.7 }),
-            4: new THREE.MeshStandardMaterial({ color: 0x2196f3, transparent: true, opacity: 0.6, side: THREE.DoubleSide })
+            1: new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 0.8 }), 
+            2: new THREE.MeshStandardMaterial({ color: 0x795548, roughness: 0.9 }), 
+            3: new THREE.MeshStandardMaterial({ color: 0x757575, roughness: 0.7 }), 
+            4: new THREE.MeshStandardMaterial({ color: 0x2196f3, transparent: true, opacity: 0.6, side: THREE.DoubleSide }), 
+            5: new THREE.MeshStandardMaterial({ color: 0x5d4037, roughness: 0.9 }), 
+            6: new THREE.MeshStandardMaterial({ color: 0x388e3c, roughness: 0.8 }), 
+            7: new THREE.MeshStandardMaterial({ color: 0x3e2723, roughness: 0.9 }), 
+            8: new THREE.MeshStandardMaterial({ color: 0x1b5e20, roughness: 0.8 }), 
+            9: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 })  
         };
         const geometry = new THREE.BoxGeometry(1, 1, 1);
 
@@ -295,6 +398,7 @@
             const worldD = chunksZ * 8;
 
             noiseGen = new PerlinNoise3D(settings.seed);
+            worldChunks.clear();
 
             activeMeshes.forEach(m => {
                 if (m.geometry) m.geometry.dispose();
@@ -307,64 +411,81 @@
             const tempScale = new THREE.Vector3();
             const instances = {};
             
-            let totalVoxels = 0, totalInstances = 0;
-            let totalGenTime = 0, totalMergeTime = 0;
-            
             const progressContainer = document.getElementById('progress-container');
             const progressBar = document.getElementById('progress-bar');
             progressContainer.style.display = 'block';
 
-            const totalChunksCount = chunksX * chunksY * chunksZ;
-            let processedChunks = 0;
-
-            const seaLvlGlobal = settings.seaLevel - (worldH / 2);
-
-            // 領域全体の境界を計算するための変数
-            const minBound = new THREE.Vector3(Infinity, Infinity, Infinity);
-            const maxBound = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
-
             for (let cx = 0; cx < chunksX; cx++) {
                 for (let cz = 0; cz < chunksZ; cz++) {
                     for (let cy = 0; cy < chunksY; cy++) {
-                        const chunk = new VoxelChunk(cx - chunksX/2, cy - chunksY/2, cz - chunksZ/2, chunksY);
-                        totalGenTime += chunk.genTime;
-                        totalMergeTime += chunk.mergeTime;
-
-                        for (let i = 0; i < CHUNK_VOL; i++) {
-                            if (chunk.vox[i] > 0) totalVoxels++;
-                            if (chunk.active[i]) {
-                                const type = chunk.vox[i];
-                                if (type === 4) continue;
-
-                                if (!instances[type]) instances[type] = [];
-                                
-                                const x = (i % 8), y = Math.floor((i % 64) / 8), z = Math.floor(i / 64);
-                                const sx = chunk.xScale[i], sy = chunk.yScale[i], sz = chunk.zScale[i];
-                                const px = (cx - chunksX/2) * 8 + x + (sx - 1) * 0.5;
-                                const py = (cy - chunksY/2) * 8 + y + (sy - 1) * 0.5;
-                                const pz = (cz - chunksZ/2) * 8 + z + (sz - 1) * 0.5;
-
-                                instances[type].push({ px, py, pz, sx, sy, sz });
-                                totalInstances++;
-
-                                // バウンディングボックスの更新
-                                minBound.x = Math.min(minBound.x, px - sx/2);
-                                minBound.y = Math.min(minBound.y, py - sy/2);
-                                minBound.z = Math.min(minBound.z, pz - sz/2);
-                                maxBound.x = Math.max(maxBound.x, px + sx/2);
-                                maxBound.y = Math.max(maxBound.y, py + sy/2);
-                                maxBound.z = Math.max(maxBound.z, pz + sz/2);
-                            }
-                        }
+                        const actualCX = cx - Math.floor(chunksX/2);
+                        const actualCY = cy - Math.floor(chunksY/2);
+                        const actualCZ = cz - Math.floor(chunksZ/2);
+                        const key = `${actualCX},${actualCY},${actualCZ}`;
+                        const chunk = new VoxelChunk(actualCX, actualCY, actualCZ, chunksY);
+                        worldChunks.set(key, chunk);
+                        
+                        const t0 = performance.now();
+                        chunk.initTerrain(chunksY);
+                        chunk.genTime += (performance.now() - t0);
                     }
-                    processedChunks += chunksY;
-                    progressBar.style.width = `${(processedChunks / totalChunksCount) * 100}%`;
                 }
-                if (cx % 2 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+                if (cx % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+            }
+
+            for (const chunk of worldChunks.values()) {
+                const t0 = performance.now();
+                chunk.spawnTrees(chunksY);
+                chunk.genTime += (performance.now() - t0);
+            }
+
+            let totalVoxels = 0, totalInstances = 0;
+            let totalGenTime = 0, totalMergeTime = 0;
+            const totalChunksCount = chunksX * chunksY * chunksZ;
+            let processedChunks = 0;
+
+            const minBound = new THREE.Vector3(Infinity, Infinity, Infinity);
+            const maxBound = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+
+            for (const chunk of worldChunks.values()) {
+                const t0 = performance.now();
+                chunk.merge();
+                totalMergeTime += (performance.now() - t0);
+                totalGenTime += chunk.genTime;
+
+                for (let i = 0; i < CHUNK_VOL; i++) {
+                    if (chunk.vox[i] > 0) totalVoxels++;
+                    if (chunk.active[i]) {
+                        const type = chunk.vox[i];
+                        if (type === 4) continue; 
+
+                        if (!instances[type]) instances[type] = [];
+                        
+                        const x = (i % 8), y = Math.floor((i % 64) / 8), z = Math.floor(i / 64);
+                        const sx = chunk.xScale[i], sy = chunk.yScale[i], sz = chunk.zScale[i];
+                        const px = chunk.cx * 8 + x + (sx - 1) * 0.5;
+                        const py = chunk.cy * 8 + y + (sy - 1) * 0.5;
+                        const pz = chunk.cz * 8 + z + (sz - 1) * 0.5;
+
+                        instances[type].push({ px, py, pz, sx, sy, sz });
+                        totalInstances++;
+
+                        minBound.x = Math.min(minBound.x, px - sx/2);
+                        minBound.y = Math.min(minBound.y, py - sy/2);
+                        minBound.z = Math.min(minBound.z, pz - sz/2);
+                        maxBound.x = Math.max(maxBound.x, px + sx/2);
+                        maxBound.y = Math.max(maxBound.y, py + sy/2);
+                        maxBound.z = Math.max(maxBound.z, pz + sz/2);
+                    }
+                }
+                processedChunks++;
+                progressBar.style.width = `${(processedChunks / totalChunksCount) * 100}%`;
+                if (processedChunks % 500 === 0) await new Promise(resolve => setTimeout(resolve, 0));
             }
 
             progressContainer.style.display = 'none';
 
+            const seaLvlGlobal = settings.seaLevel - (worldH / 2);
             const waterPlaneGeo = new THREE.PlaneGeometry(worldW, worldD);
             waterPlaneGeo.rotateX(-Math.PI / 2);
             const waterPlane = new THREE.Mesh(waterPlaneGeo, materials[4]);
@@ -379,7 +500,6 @@
             for (const type in instances) {
                 const data = instances[type];
                 const iMesh = new THREE.InstancedMesh(geometry, materials[type], data.length);
-                
                 iMesh.frustumCulled = true;
                 
                 data.forEach((d, idx) => {
@@ -389,12 +509,8 @@
                     iMesh.setMatrixAt(idx, tempMatrix);
                 });
                 iMesh.instanceMatrix.needsUpdate = true;
-                
-                // 【修正】共有ジオメトリではなく、InstancedMeshごとに領域全体のバウンディングをセット
-                // これにより、カメラが領域の一部でも捉えていれば描画が継続される
                 iMesh.geometry.boundingBox = boundingBox.clone();
                 iMesh.geometry.boundingSphere = boundingSphere.clone();
-
                 scene.add(iMesh);
                 activeMeshes.push(iMesh);
             }
@@ -405,7 +521,7 @@
                 Reduction: ${Math.round((1 - totalInstances/totalVoxels) * 100)}%
             `;
             document.getElementById('timer').innerHTML = `
-                Terrain Gen: ${totalGenTime.toFixed(2)} ms<br>
+                Gen (Inc. Trees): ${totalGenTime.toFixed(2)} ms<br>
                 Voxel Merge: ${totalMergeTime.toFixed(2)} ms
             `;
         }
@@ -418,13 +534,12 @@
 
         window.onload = () => {
             createWorld();
-            camera.position.set(200, 150, 200);
+            camera.position.set(160, 120, 160);
             controls.target.set(0, 0, 0);
             controls.update();
 
             function animate() {
                 requestAnimationFrame(animate);
-                
                 const now = performance.now();
                 frames++;
                 if (now >= lastTime + 1000) {
@@ -432,7 +547,6 @@
                     frames = 0;
                     lastTime = now;
                 }
-
                 controls.update();
                 renderer.render(scene, camera);
             }
